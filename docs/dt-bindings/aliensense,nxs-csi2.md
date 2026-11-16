@@ -1,16 +1,16 @@
-# aliensense,nxs-csi2 — the NXS camera map node
+# aliensense,nxs-csi2 — the NXS camera door node
 
-The `nxs-csi2-tegra` driver serves a camera that speaks the NXS map: a sensor
-head behind an NXS pod, whose unit runs the camera personality and applies
-every request under the sensor's register hold, or a smart camera that
-serves the map from its own logic. The kernel never addresses a sensor. It
-reads the map at the camera door, a flat register map behind a 16-bit
-register pointer, and commits the parameter rows in their units through
-`MASK` and `COMMIT`, as the NXS host-interface specification's register map
-and procedures chapters define (the `nxs` documentation set,
-`nxs-host-interface.md`). The map client is `nxs-csi2-core`, the module the
-driver shares with the mainline `nxs-csi2` driver; the constants are
-`nxs-csi2-map.h`, generated from the map's one source.
+The `nxs-csi2-tegra` driver serves a camera door of the NXS Device Interface:
+a sensor head behind an NXS Pod, which runs the camera personality and
+applies every request under the sensor's register hold, or an NXS Camera
+that serves the interface from its own logic. The kernel never addresses a
+sensor. It reads the camera door, a register map behind a 16-bit register
+pointer: the header, its region table and the description through the paged
+window. It commits the parameter rows in their units through their `STAGED`
+cells and `COMMIT`, as the NXS Device Interface manual defines (the `nxs`
+documentation set, `nxs-device-interface.md`). The door's client is
+`nxs-csi2-core`; the constants are `nxs-csi2-map.h`, generated from the
+interface's one source.
 
 ## Node
 
@@ -27,17 +27,17 @@ nxs_csi2_cam1_a: nxs_csi2_cam1@33 {
 ## Properties
 
 The node's `reg` is the camera door's host address: `0x31` on a port the
-device shares with the host, and behind a hub the alias the link's
-serializer maps it to, one above the pod's unit door (link A `0x33`, link B
+device shares with the host, and behind an NXS Hub the alias the link's
+serializer maps it to, one above the NXS Pod's main door (link A `0x33`, link B
 `0x35`). Each `modeN` child carries the standard tegracam properties. The
 driver reads `active_w`, `active_h`, `max_framerate` and `framerate_factor`
 of every mode node at probe and builds its frame-format table from them,
-since the map answers only once the hub's link is up. There is no register
+since the map answers only once the NXS Hub's link is up. There is no register
 width and no control table: the device holds the sensor's laws.
 
 | Property | Type | Meaning |
 |---|---|---|
-| `aliensense,passive` | boolean | The stream reaches this host while another host owns the hub's control bus. The driver never transfers on I²C, builds its formats from the mode nodes, creates no row control, and a session changes nothing on the device |
+| `aliensense,passive` | boolean | The stream reaches this host while another host owns the NXS Hub's control bus. The driver never transfers on I²C, builds its formats from the mode nodes, creates no row control, and a session changes nothing on the device |
 
 The host tool generates the node (`nxs compose`) from the personality the
 device carries. The mode nodes are the personality's mode table, and the
@@ -45,7 +45,7 @@ map serves the same table: at the first session the map answers, the
 driver checks every mode node against the map's rows by width, height and
 bit depth, and refuses the session with a log line naming the mode when
 the tree names one the map does not serve. The generator writes a passive
-node for a port whose hub another host owns, with `aliensense,passive`,
+node for a port whose NXS Hub another host owns, with `aliensense,passive`,
 the same mode nodes and the same port wiring as an active node, and no
 other difference.
 
@@ -56,13 +56,14 @@ The standard tegracam controls act through the map's rows:
 | Control | Row | What the driver commits |
 |---|---|---|
 | `gain` | `GAIN_MDB` | the control value in the mode's `gain_factor` units, as millidecibels |
-| `exposure` | `EXPOSURE_US` | the control value in the mode's `exposure_factor` units, as microseconds. Under the fast trigger a row the pulse width sets takes no value |
-| `frame_rate` | `FRAME_PERIOD_US` | the period of the control's rate at the mode's `framerate_factor`, as microseconds. Under a trigger the pulse period is the frame period, and the rate is left alone |
+| `exposure` | `EXPOSURE_US` | the control value in the mode's `exposure_factor` units, as microseconds. Under the fast trigger a row the pulse width sets takes no value: the device paints its `STEP` 0, and the core leaves it out of the commit |
+| `frame_rate` | `FRAME_PERIOD_US` | the period of the control's rate at the mode's `framerate_factor`, as microseconds. Under a trigger the pulse period is the frame period: the device paints the rate row's `STEP` 0, and the core leaves it out of the commit |
 | `group_hold` | `COMMIT` | the rows staged inside a hold commit together when it closes; outside a hold each control commits on its own |
 | `sensor_mode_id` | `MODE` | the map's row of the mode node's width, height and bit depth, run in standby when the map runs another |
 
 The core adds a control for each row the framework does not map, with one
-id on every host (`V4L2_CID_USER_BASE + 0x2000` upward):
+id on every host (`V4L2_CID_USER_BASE + 0x2000` upward). It adds one more
+that holds the gain row's value in effect:
 
 | Control | Row | Values |
 |---|---|---|
@@ -70,29 +71,26 @@ id on every host (`V4L2_CID_USER_BASE + 0x2000` upward):
 | `Test Pattern` (`V4L2_CID_TEST_PATTERN`) | `TEST_PATTERN` | a menu of the row's codes, Disabled first |
 | `Black Level` (`0x00982901`) | `BLACK_LEVEL_DN` | an integer at the row's range |
 | `Temperature` (`0x00982902`) | `TEMPERATURE_DC` | a volatile read-only integer, deci-degrees Celsius |
+| `Gain In Effect` (`0x00982906`) | `GAIN_MDB` | a read-only integer in mdB, not volatile, on the row's bounds with a step of 1. It holds the gain the last read of the rows or the driver's last commit left. A commit between a session's `set_mode` and its stream start reaches the control at the next read of the rows. The framework's `gain` stays the capture stack's |
 | the row's name (`0x00982910` plus the row index) | a custom row | an integer at the row's range, or an integer menu of its values; read-only when the row is |
 
-The stream gate is the host tool's: `nxs <port> on` starts the sensor and
-`off` parks it, so a capture session commits no `STREAM` row.
+The stream gate is the host tool's: `nxs up <port>` starts the sensor and
+`nxs down <port>` parks it, so a capture session commits no `STREAM` row.
 
 ## The commit
 
-The driver commits only while a capture session is open on the node's link. A control set with no session open, tegracam's defaults at probe among them, is held and committed at the next session's start (the Interface Description's phase rule, §6.4).
+The driver commits only while a capture session is open on the node's link. A control set with no session open, tegracam's defaults at probe among them, is held and committed at the next session's start (the Interface Description's phase rule).
 
-A commit is one write from the staged cell of the highest row it names
-through `MASK` and `COMMIT`. The driver reads `STATE` under the host bus
-lock first, since a `COMMIT` written while BUSY or INERT is ignored, and
-keeps the lock until `STATE` leaves BUSY. After the write it sends nothing
-for the time the map painted for the kind, `APPLY_RUN_MS` after an apply
-and `MODE_RUN_MS`, `GATE_RUN_MS` or `TRIGGER_RUN_MS` after a run, then
-polls `STATE` every `APPLY_POLL_MS` for `APPLY_POLL_MAX_MS` past the
-painted time, or every `MODE_POLL_MS` for `MODE_SWITCH_TIMEOUT_MS`, a NAK
-read as busy. Outside a window a NAK is the device inside one of its own
-transfers: the transfer repeats after `BUSY_RETRY_MS`, `BUSY_RETRIES`
-times. One commit per frame is the budget.
+A commit is the six steps of the NXS Device Interface manual §8, under the host bus lock from the first read to the last. The driver reads `STATE` and `DESCRIPTOR_EPOCH` in one header read, since a `COMMIT` written while BUSY or INERT is ignored and a moved epoch renumbers the rows. It writes the `STAGED` cells of the rows it names, adjacent rows in one write, and the door paints `RUN_MS` for them. It reads `RUN_MS`, writes `COMMIT` 1 alone and sends nothing for `RUN_MS`. Then it reads `STATE` once: READY, or FAULT with the errno in `ERROR`, and BUSY is the device's failure. A staging write the bus cut ends with `COMMIT` 2, which discards the staged rows.
 
-The map is read at probe where the pod answers, else at the first capture
-session. A map whose identity byte or layout version the driver does not
-know refuses the probe. A map still INERT, with no personality run yet,
+Every transfer is one try, so a NAK is a silent address or a fault. One commit per frame is the budget.
+
+The driver also runs each commit window a program asks for on `/dev/nxs-door`, under the same bus lock. A window runs at the node's address or at the NXS Pod's main door one address below it. A door not read yet is read at the request first. A window at the node's address that ends READY moves the rows: the driver reads them again, and the core's controls follow. A window at an epoch the driver did not read the door at reads no row. A passive node runs no window.
+
+The door is read at probe where the NXS Pod answers, else at the first capture
+session. A door whose `MAP_ID` is not 0xC4, whose `DOOR` is not 2, or whose
+`RELEASE` names another MAJOR or a MINOR past 3 refuses the probe. A door
+whose `DESCRIPTOR_EPOCH` moved since it was read is read again at the next
+session. A map still INERT, with no personality run yet,
 leaves the controls inert until the next session; a control set meanwhile
 waits and commits at the next session that finds the map configured.

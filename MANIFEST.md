@@ -14,13 +14,13 @@
 
 | Field | Value |
 |---|---|
-| Built | 2026-10-15, container `jetson-build-r3921` (ubuntu:24.04) |
+| Built | 2026-11-15, container `jetson-build-r3921` (ubuntu:24.04) |
 | vermagic (all four modules) | `6.8.12-1021-tegra SMP preempt mod_unload modversions aarch64` |
-| `nxs-csi2-core.ko` sha256 | `21a5f34c3c3d964da31407e2aa598223dcba0cb21d69eb850339665379047945` |
-| `nxs-csi2-tegra.ko` sha256 | `396ce77074e96b9d4e5cfd1d03c01315911f968c2ef0a3e26bb5f7a40c56e16b` |
+| `nxs-csi2-core.ko` sha256 | `936cefdc0f1e8ad4f992eb22ca46bead6d6c21fb49582cdd43194319b0c9ccfc` |
+| `nxs-csi2-tegra.ko` sha256 | `b5d43a94d1db138311939e6b327b3d5e7ff2b5babce079456aa235efc02b727c` |
 | `aliensense_generic_des.ko` sha256 | `1f5b285f04ed806360477b614212b2e0d42510a08ccd706dcb35d7a153c52d99` |
 | `universal_aliensense.ko` sha256 | `54260c57407a7b0055ee8517767906abb9e6e76b5c2d13dacd605ba4015fa4a5` |
-| DTBOs | 3, all built; the offline `fdtoverlay` gate onto both base DTBs (PORTING.md gate 3) is pending for this build |
+| DTBOs | 7 built, 3 in the package. `fdtoverlay` applies the stack of DEPLOY.md's order onto both base DTBs: the mux overlay, then each port's 2-lane sensor overlay and its GMSL overlay |
 
 ## Provenance
 
@@ -28,10 +28,9 @@
 from the RidgeRun delivery, commit `9a68f9154` ("feat: add extra dtbos"),
 extracted on 2026-07-11 (via `git show`, no worktree copy); the RidgeRun/GPL
 copyright headers are preserved inside the files. `nxs-csi2-core.c`,
-`nxs-csi2-core.h` and `nxs-csi2-map.h` are Aliensense's, vendored byte for
-byte from the public `nxs-drivers` repository (the header generated from the
-map's one source in the `nxs` tool's tree). `nxs-csi2-tegra.c` is
-Aliensense's.
+`nxs-csi2-core.h`, `nxs-door.h` and `nxs-csi2-map.h` are Aliensense's and this
+repository's files. `scripts/vendor-driver-map.sh` of the NXS repository generates the map
+header from the map's one source. `nxs-csi2-tegra.c` is Aliensense's.
 
 Deliberately **not** carried over from that delivery (see
 `patches/attic/framos-framework-residue.patch` and its README):
@@ -55,15 +54,16 @@ symptoms that would justify upstreaming it. The customer package therefore
 carries four modules and the DTBOs over stock JetPack modules, and the
 source bundle inside it covers exactly those (RELEASING.md).
 
-## Delta inventory (16 files under `source/`)
+## Delta inventory (17 files under `source/`)
 
-- `nvidia-oot/drivers/media/i2c/nxs-csi2-core.c`, `nxs-csi2-core.h` — the NXS camera map's client, shared with the mainline `nxs-csi2` driver: the transfers, the commit windows, the rows, the mode table, the custom controls
-- `nvidia-oot/drivers/media/i2c/nxs-csi2-map.h` — the map's constants, generated from `constants/nxs_map.yaml` of the `nxs` tool's tree
-- `nvidia-oot/drivers/media/i2c/nxs-csi2-tegra.c` — the tegracam driver over the core: a head behind an NXS pod, or a smart camera; the frmfmt table from the mode nodes, gain, exposure and frame rate as commits in physical units (binding: `docs/dt-bindings/aliensense,nxs-csi2.md`)
-- `nvidia-oot/drivers/media/i2c/universal_aliensense.c` — tegracam sensor with table-driven controls from the `aliensense-ctrl` node, a head without a unit (binding: `docs/dt-bindings/aliensense,universal.md`); a node without the table behaves as the v1.0.0 stub
+- `nvidia-oot/drivers/media/i2c/nxs-csi2-core.c`, `nxs-csi2-core.h` — the client of a camera door of the NXS Device Interface: the header and its region table, the paged description with the rows and the mode table, the maskless commit and its windows, the custom controls, the doors' list and `/dev/nxs-door`
+- `nvidia-oot/drivers/media/i2c/nxs-door.h` — the request of `/dev/nxs-door`, one commit window a program asks the door driver for
+- `nvidia-oot/drivers/media/i2c/nxs-csi2-map.h` — the interface's constants, generated from `constants/nxs_map.yaml` and `constants/driver_image.yaml` of the `nxs` tool's tree
+- `nvidia-oot/drivers/media/i2c/nxs-csi2-tegra.c` — the tegracam driver over the core: a head behind an NXS Pod, or an NXS Camera; the frmfmt table from the mode nodes, gain, exposure and frame rate as commits in physical units (binding: `docs/dt-bindings/aliensense,nxs-csi2.md`)
+- `nvidia-oot/drivers/media/i2c/universal_aliensense.c` — tegracam sensor with table-driven controls from the `aliensense-ctrl` node, a head without an NXS Pod (binding: `docs/dt-bindings/aliensense,universal.md`); a node without the table behaves as the v1.0.0 stub
 - `nvidia-oot/drivers/media/i2c/universal_aliensense_mode_tbls.h` — the universal driver's 8-mode frmfmt table (56 L)
 - `nvidia-oot/drivers/media/i2c/aliensense_generic_des.c` — probe-only dummy GMSL deserializer (178 L)
 - `nvidia-oot/drivers/media/i2c/Makefile` — r39.2.1 stock plus the four `obj-m` lines
 - `hardware/nvidia/t23x/nv-public/overlay/Makefile` — r39.2.1 stock plus 7 `dtbo-y` lines
 - `hardware/nvidia/t23x/nv-public/overlay/tegra234-p3767-camera-p3768-aliensense_*.dts` — 7 overlays
-  (general-mux foundation; cam0/cam1 × 2/4-lane universal overlays, each with both virtual channels; 2 GMSL patch overlays). The per-port overlays of a port with a unit are the host tool's
+  (general-mux foundation; cam0/cam1 × 2/4-lane universal overlays, each with both virtual channels; 2 GMSL patch overlays). The per-port overlays of a port with an NXS Pod are the host tool's
