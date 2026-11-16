@@ -303,7 +303,7 @@ Depends: nvidia-l4t-kernel
 Description: NXS camera modules and overlays for Jetson Linux ${L4T_VERSION}
  Four out-of-tree modules for kernel ${EXPECTED_UNAME}: the NXS camera
  map's core, its tegracam driver nxs-csi2-tegra, the universal driver of a
- head without a unit, and the deserializer stub, with the device tree
+ head without an NXS Pod, and the deserializer stub, with the device tree
  overlays of the NXS Hub's camera ports. The nxs host tool writes the boot
  entry that loads them.
 DEBCTL

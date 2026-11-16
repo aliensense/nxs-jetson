@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * nxs-csi2-tegra.c - the NXS camera map as a tegracam sensor
+ * nxs-csi2-tegra.c - a camera door of the NXS Device Interface as a tegracam sensor
  *
  * Copyright (C) 2026 Aliensense
  *
@@ -23,6 +23,7 @@
 #include <linux/kstrtox.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/regmap.h>
@@ -36,9 +37,10 @@
 #include "nxs-csi2-core.h"
 
 /*
- * The driver knows no sensor. A pod, or a smart camera, serves
- * the camera map, and nxs-csi2-core reads it, commits its rows and offers
- * the rows the framework does not map as custom controls. This adapter is
+ * The driver knows no sensor. A pod, an NXS Camera or any device of the
+ * interface serves a camera door, and nxs-csi2-core reads its header and
+ * its description, commits its rows and offers the rows the framework does
+ * not map as custom controls. This adapter is
  * tegracam's: the gain, exposure and frame-rate callbacks commit the rows
  * in the factor units of the device tree's modes, a group hold gathers one
  * commit per frame, and set_mode runs the map's mode of the session's mode
@@ -49,6 +51,14 @@
  * answers checks its mode table against them: the overlay generator writes
  * both from one personality. The driver's sequence is
  * docs/bring-up/nxs-csi2-mainline.md in the redbrain tree.
+ *
+ * The core also runs each commit window a program asks for on /dev/nxs-door
+ * at this door, or at the NXS Pod's main door below it, under the same bus
+ * hold as the driver's own. The door joins the core's list at the end of
+ * the probe and leaves it at the start of the remove. A window at this
+ * door that ends READY moves the rows behind the controls, which follow.
+ * The gain row's value in effect is a read-only control of the core, Gain
+ * In Effect, since the framework's gain control is the capture stack's.
  *
  * A node with the property aliensense,passive is a camera whose stream
  * reaches this host while another host owns the bus the map answers on. The
@@ -86,6 +96,16 @@ struct nxs_csi2_tegra {
 	unsigned int nr_frmfmt;
 
 	struct nxs_csi2_core core;
+	/*
+	 * Orders the core's reads and re-reads of the door: a session's start
+	 * (set_mode), the read of a door a request names unread and the read
+	 * of the rows after an asked window. tegracam calls set_mode under no
+	 * lock, and the framework's handler lock cannot hold a session's start,
+	 * which adds the core's controls to that handler and so takes its lock
+	 * for each. The lock order is the core's doors semaphore, this lock,
+	 * the handler's lock, then the I2C adapter's.
+	 */
+	struct mutex lock;
 	/* A passive node: the modes are the tree's, and the bus is another host's. */
 	bool passive;
 	/* The map's modes agree with the tree's, checked when the map first answered. */
@@ -94,11 +114,17 @@ struct nxs_csi2_tegra {
 	bool controls;
 	/* The map read READY or FAULT at this session's start: the controls commit. */
 	bool configured;
+	/*
+	 * A stream's start runs, from set_mode to start_streaming. tegracam
+	 * calls the control callbacks there for its overrides under no lock,
+	 * where a control set calls them under the handler's lock.
+	 */
+	bool starting;
 	/* The rate in effect, in milli-frames per second, which a request that rounds to it keeps. */
 	u32 mode_rate_mfps;
 	/* The commit a group hold gathers. */
 	bool held;
-	u64 pending;
+	struct nxs_csi2_rows pending;
 };
 
 static const struct regmap_config nxs_map_regmap_config = {
@@ -230,38 +256,28 @@ static const struct nxs_csi2_mode *nxs_map_mode(struct nxs_csi2_tegra *priv,
 }
 
 /*
- * The tree's modes against the map's: the tree carries the port's pool,
- * every camera the port may boot, and the map the one camera behind this
- * door. A mode the map does not serve belongs to another camera of the
- * pool and is logged; the session's own mode is checked where the session
- * opens. A rate past the map's, and a count that differs, are logged.
+ * The tree's modes against the map's (nxs_csi2_core_check_tree_mode): the
+ * tree carries the port's pool and the map the one camera behind this door,
+ * so the pool's other modes and its count are logged, and a rate warns only
+ * past the tolerance. The session's own mode is checked where the session
+ * opens.
  */
 static int nxs_csi2_tegra_check_modes(struct nxs_csi2_tegra *priv)
 {
 	const struct sensor_properties *props = &priv->s_data->sensor_props;
-	struct device *dev = &priv->client->dev;
 	unsigned int i;
 
 	for (i = 0; i < props->num_modes; i++) {
 		const struct sensor_mode_properties *m = &props->sensor_modes[i];
-		const struct nxs_csi2_mode *mode = nxs_map_mode(priv, m);
 		u64 factor = m->control_properties.framerate_factor ?: 1;
 		u64 fps_milli = div64_u64((u64)m->control_properties.max_framerate * 1000, factor);
 
-		if (!mode) {
-			dev_warn(dev, "mode%u: %ux%u at %u bits is in the device tree and not in the camera map: another camera of the port's pool\n",
-				 i, m->image_properties.width, m->image_properties.height,
-				 nxs_bit_depth(m->image_properties.pixel_format));
-			continue;
-		}
-		if (mode->fps_max_milli && fps_milli > mode->fps_max_milli)
-			dev_warn(dev, "mode%u: %llu.%03llu fps in the device tree, the camera map tops at %u.%03u\n",
-				 i, fps_milli / 1000, fps_milli % 1000, mode->fps_max_milli / 1000,
-				 mode->fps_max_milli % 1000);
+		nxs_csi2_core_check_tree_mode(&priv->core, i, m->image_properties.width,
+					      m->image_properties.height,
+					      nxs_bit_depth(m->image_properties.pixel_format),
+					      fps_milli);
 	}
-	if (props->num_modes != priv->core.mode_count)
-		dev_warn(dev, "the device tree names %u modes, the camera map serves %u\n",
-			 (unsigned int)props->num_modes, priv->core.mode_count);
+	nxs_csi2_core_check_tree_count(&priv->core, props->num_modes);
 
 	return 0;
 }
@@ -298,14 +314,18 @@ static int nxs_csi2_tegra_first_answer(struct nxs_csi2_tegra *priv)
 
 /*
  * The map at a session's start. A map silent at probe is read now, and one
- * read before is checked for the rows it had, which the controls stand on.
- * Returns 1 when the map does not answer, so the session runs with the
- * controls inert, on the stream the host tool started.
+ * read before is read again where it changed since, another personality
+ * uploaded into the pod or a read torn by the tool's bring-up: the modes
+ * are checked against the tree's again, and the row controls stand on
+ * rows of their ids and shapes (nxs_csi2_core_reread). Returns 1 when the
+ * map does not answer, so the session runs with the controls inert, on the
+ * stream the host tool started.
  */
 static int nxs_csi2_tegra_reach(struct nxs_csi2_tegra *priv, struct nxs_csi2_status *status)
 {
 	struct nxs_csi2_core *core = &priv->core;
 	struct device *dev = &priv->client->dev;
+	bool changed = false;
 	int err;
 
 	if (!core->read) {
@@ -322,14 +342,30 @@ static int nxs_csi2_tegra_reach(struct nxs_csi2_tegra *priv, struct nxs_csi2_sta
 	if (err)
 		return err;
 	err = nxs_csi2_core_read_status(core, status);
+	if (!err)
+		err = nxs_csi2_core_changed(core, status, &changed);
 	if (err) {
 		dev_dbg(dev, "camera map not reachable (%d): the controls stay inert\n", err);
 		return 1;
 	}
-	if (status->param_count != core->param_count || status->mode_count != core->mode_count) {
-		dev_err(dev, "the camera map changed since its rows were read (%u rows, %u modes): reload the module\n",
-			status->param_count, status->mode_count);
-		return -ENODEV;
+	if (!changed)
+		return 0;
+	err = nxs_csi2_core_reread(core);
+	if (err == -ENODEV)
+		return err;
+	if (err) {
+		dev_dbg(dev, "camera map not reachable (%d) after it changed: the controls stay inert\n",
+			err);
+		return 1;
+	}
+	priv->checked = false;
+	err = nxs_csi2_tegra_first_answer(priv);
+	if (err)
+		return err;
+	err = nxs_csi2_core_read_status(core, status);
+	if (err) {
+		dev_dbg(dev, "camera map not reachable (%d): the controls stay inert\n", err);
+		return 1;
 	}
 
 	return 0;
@@ -337,14 +373,36 @@ static int nxs_csi2_tegra_reach(struct nxs_csi2_tegra *priv, struct nxs_csi2_sta
 
 /* ---- the commits ----------------------------------------------------- */
 
+/*
+ * A commit of @rows answered 0: where the gain row took a value, Gain In
+ * Effect holds it, since no read of the rows follows the driver's own
+ * commit. A gain row the core held for the next session, or whose STEP
+ * read 0 and so left the commit, took none. A control set calls this under
+ * the handler's lock. tegracam's overrides at a stream's start hold none,
+ * so the control keeps the LIVE set_mode read until the next read or set.
+ */
+static void nxs_csi2_tegra_gain_in_effect(struct nxs_csi2_tegra *priv,
+					  const struct nxs_csi2_rows *rows)
+{
+	struct nxs_csi2_core *core = &priv->core;
+	int row = nxs_csi2_core_row(core, NXS_PARAM_ID_GAIN_MDB);
+
+	if (row < 0 || !nxs_csi2_rows_has(rows, row) || nxs_csi2_rows_has(&core->held, row) ||
+	    !nxs_csi2_row_takes_value(&core->rows[row]) || READ_ONCE(priv->starting))
+		return;
+	nxs_csi2_core_set_in_effect(core, row, core->rows[row].staged);
+}
+
 /* The rows gathered so far, committed: one commit per kind, by the core. */
 static int nxs_csi2_tegra_flush(struct nxs_csi2_tegra *priv, const char *what)
 {
-	u64 mask = priv->pending;
+	struct nxs_csi2_rows rows = priv->pending;
 	int err;
 
-	priv->pending = 0;
-	err = nxs_csi2_core_commit(&priv->core, mask, what);
+	bitmap_zero(priv->pending.bits, NXS_ROW_CAPACITY_MAX);
+	err = nxs_csi2_core_commit(&priv->core, &rows, what);
+	if (!err)
+		nxs_csi2_tegra_gain_in_effect(priv, &rows);
 	if (err == NXS_CSI2_INERT) {
 		dev_dbg(&priv->client->dev, "%s: the camera map is INERT, the values wait for the next session\n",
 			what);
@@ -367,7 +425,7 @@ static int nxs_csi2_tegra_stage(struct nxs_csi2_tegra *priv, unsigned int id, u3
 	if (row < 0)
 		return 0;
 	nxs_csi2_core_stage(&priv->core, row, value);
-	priv->pending |= BIT_ULL(row);
+	nxs_csi2_rows_add(&priv->pending, row);
 	if (priv->held && priv->core.rows[row].kind == NXS_PARAM_KIND_APPLY)
 		return 0;
 
@@ -383,7 +441,7 @@ static int nxs_csi2_tegra_set_group_hold(struct tegracam_device *tc_dev, bool va
 	if (!priv || priv->passive)
 		return 0;
 	priv->held = val;
-	if (val || !priv->pending)
+	if (val || nxs_csi2_rows_empty(&priv->pending))
 		return 0;
 
 	return nxs_csi2_tegra_flush(priv, "group hold");
@@ -410,7 +468,8 @@ static int nxs_csi2_tegra_set_gain(struct tegracam_device *tc_dev, s64 val)
 /*
  * The rate as the row's milli-frames per second, from the control's frames
  * per second times the mode's framerate_factor. Under a trigger the pulse
- * period is the frame period, so the rate is left alone. A request that
+ * period is the frame period: the device paints the rate row's STEP 0, and
+ * the core leaves the row out of the commit. A request that
  * rounds to the session's own rate keeps the frame it runs, since the
  * capture stack asks in whole frames per second.
  */
@@ -424,10 +483,6 @@ static int nxs_csi2_tegra_set_frame_rate(struct tegracam_device *tc_dev, s64 val
 
 	if (!priv || !priv->configured)
 		return 0;
-	if (priv->core.trigger_live != NXS_TRIGGER_CODE_FREERUN) {
-		dev_dbg(tc_dev->dev, "frame rate left to the trigger pulse\n");
-		return 0;
-	}
 	mode = nxs_mode_props(priv);
 	if (!mode || val <= 0)
 		return -EINVAL;
@@ -443,19 +498,11 @@ static int nxs_csi2_tegra_set_frame_rate(struct tegracam_device *tc_dev, s64 val
 	return nxs_csi2_tegra_stage(priv, NXS_PARAM_ID_FRAME_RATE_MFPS, mfps, "frame rate");
 }
 
-/* The exposure row says the fast trigger's pulse width sets it. */
-static bool nxs_exposure_set_by_trigger(struct nxs_csi2_tegra *priv)
-{
-	int row = nxs_csi2_core_row(&priv->core, NXS_PARAM_ID_EXPOSURE_US);
-
-	return row >= 0 && (priv->core.rows[row].flags & NXS_ROW_FLAG_SET_BY_TRIGGER);
-}
-
 /*
  * The exposure in microseconds. A row the trigger pulse sets takes no
- * value under the fast trigger, whose pulse width is the exposure; a
- * sequential trigger exposes at the row's value. The device clamps a value
- * past the frame.
+ * value under the fast trigger, whose pulse width is the exposure: the
+ * device paints its STEP 0, and the core leaves the row out of the commit.
+ * The device clamps a value past the frame.
  */
 static int nxs_csi2_tegra_set_exposure(struct tegracam_device *tc_dev, s64 val)
 {
@@ -465,11 +512,6 @@ static int nxs_csi2_tegra_set_exposure(struct tegracam_device *tc_dev, s64 val)
 
 	if (!priv || !priv->configured)
 		return 0;
-	if (nxs_exposure_set_by_trigger(priv) &&
-	    priv->core.trigger_live == NXS_TRIGGER_CODE_FAST) {
-		dev_dbg(tc_dev->dev, "exposure left to the trigger pulse\n");
-		return 0;
-	}
 	mode = nxs_mode_props(priv);
 	if (!mode || val < 0)
 		return -EINVAL;
@@ -578,19 +620,19 @@ static struct camera_common_pdata *nxs_csi2_tegra_parse_dt(struct tegracam_devic
 
 /*
  * Each session reads the map. A mode node whose row the map does not run
- * is a RUN commit of that row, in standby: a streaming sensor parks first
- * and starts again after the run. The rows staged while the map was INERT
- * commit, and the values in effect are read. A map that does not answer,
- * or has not configured its sensor, leaves the controls inert and the
- * session to the stream the host tool started. The core's controls follow
- * the values in effect under the handler's lock, which no caller of
- * set_mode holds.
+ * is a RUN commit of that row, in standby: a streaming sensor parks first,
+ * the run leaves it in standby, and a GATE 1 starts it again after the
+ * run. The rows staged while the map was INERT commit, and the values in
+ * effect are read. A map that does not answer, or has not configured its
+ * sensor, leaves the controls inert and the session to the stream the host
+ * tool started. The core's controls follow the values in effect under the
+ * handler's lock, which no caller of set_mode holds. The caller holds
+ * priv->lock.
  */
-static int nxs_csi2_tegra_set_mode(struct tegracam_device *tc_dev)
+static int nxs_csi2_tegra_start_session(struct nxs_csi2_tegra *priv)
 {
-	struct nxs_csi2_tegra *priv = tegracam_get_privdata(tc_dev);
 	struct nxs_csi2_core *core = &priv->core;
-	struct device *dev = tc_dev->dev;
+	struct device *dev = &priv->client->dev;
 	const struct sensor_mode_properties *props;
 	const struct nxs_csi2_mode *mode;
 	struct nxs_csi2_status status;
@@ -598,12 +640,8 @@ static int nxs_csi2_tegra_set_mode(struct tegracam_device *tc_dev)
 	int frame;
 	int err;
 
-	nxs_csi2_core_session(core, true);
-
-	if (!priv || priv->passive)
-		return 0;
 	priv->configured = false;
-	priv->pending = 0;
+	bitmap_zero(priv->pending.bits, NXS_ROW_CAPACITY_MAX);
 	err = nxs_csi2_tegra_reach(priv, &status);
 	if (err < 0)
 		return err;
@@ -617,20 +655,20 @@ static int nxs_csi2_tegra_set_mode(struct tegracam_device *tc_dev)
 	props = nxs_mode_props(priv);
 	mode = props ? nxs_map_mode(priv, props) : NULL;
 	if (!mode) {
-		dev_err(dev, "the session's mode is not in the camera map\n");
+		dev_err_ratelimited(dev, "the session's mode is not in the camera map\n");
 		return -EINVAL;
 	}
 	if (nxs_csi2_core_row(core, NXS_PARAM_ID_MODE) >= 0 && mode->value != status.current_mode) {
 		dev_info(dev, "mode %u asked, the camera map runs %u: switching in standby\n",
 			 mode->value, status.current_mode);
 		streamed = status.stream && nxs_csi2_core_row(core, NXS_PARAM_ID_STREAM) >= 0;
-		err = nxs_csi2_core_run_mode(core, mode, false);
+		err = nxs_csi2_core_run_mode(core, mode);
 		if (!err && streamed)
 			err = nxs_csi2_core_gate(core, true);
 		if (err)
 			return err > 0 ? 0 : err;
 	}
-	if (core->held) {
+	if (nxs_csi2_core_holds(core)) {
 		err = nxs_csi2_core_commit_held(core);
 		if (err < 0)
 			return err;
@@ -646,9 +684,85 @@ static int nxs_csi2_tegra_set_mode(struct tegracam_device *tc_dev)
 	return 0;
 }
 
+/*
+ * A session's start under priv->lock, so the read of a door a request
+ * names and the read of the rows after an asked window wait for it. It
+ * takes the doors' semaphore nowhere, nor does any path of this adapter
+ * that holds the handler's lock or the bus: set_mode, the stream's start
+ * and stop and the control callbacks never call the core's join, leave or
+ * door_commit.
+ */
+static int nxs_csi2_tegra_set_mode(struct tegracam_device *tc_dev)
+{
+	struct nxs_csi2_tegra *priv = tegracam_get_privdata(tc_dev);
+	int err;
+
+	nxs_csi2_core_session(&priv->core, true);
+
+	if (!priv || priv->passive)
+		return 0;
+	WRITE_ONCE(priv->starting, true);
+	mutex_lock(&priv->lock);
+	err = nxs_csi2_tegra_start_session(priv);
+	mutex_unlock(&priv->lock);
+
+	return err;
+}
+
+/*
+ * A window another committer ran at the door ended READY: the rows' LIVE
+ * cells and ranges moved behind the controls. The core's controls follow
+ * under the handler's lock, as at a session's start; the framework's gain,
+ * exposure and frame rate are the capture stack's, and this writes none of
+ * them. The core calls this with the doors' semaphore held, after the
+ * window's bus hold: the semaphore, priv->lock, the handler's lock, then
+ * the I2C adapter's.
+ */
+static void nxs_csi2_tegra_rows_moved(struct nxs_csi2_core *core)
+{
+	struct nxs_csi2_tegra *priv = container_of(core, struct nxs_csi2_tegra, core);
+	struct v4l2_ctrl_handler *hdl = priv->s_data->ctrl_handler;
+	int err;
+
+	mutex_lock(&priv->lock);
+	mutex_lock(hdl->lock);
+	err = nxs_csi2_core_refresh(core);
+	mutex_unlock(hdl->lock);
+	mutex_unlock(&priv->lock);
+	if (err)
+		dev_warn_ratelimited(&priv->client->dev,
+				     "the rows after another committer's commit: bus error %d\n",
+				     err);
+}
+
+/*
+ * A request names the door while it reads unread, a map silent at probe:
+ * the door is read as a session's start reads it, after a session's start
+ * in flight, which holds priv->lock. The modes' check and the core's
+ * controls stay the next session's. Returns the read's errno. The core
+ * calls this with the doors' semaphore held: the semaphore, priv->lock,
+ * the handler's lock the read takes for a control, then the I2C adapter's.
+ */
+static int nxs_csi2_tegra_read_door(struct nxs_csi2_core *core)
+{
+	struct nxs_csi2_tegra *priv = container_of(core, struct nxs_csi2_tegra, core);
+	int err = 0;
+
+	mutex_lock(&priv->lock);
+	if (!core->read)
+		err = nxs_csi2_core_init(core, priv->client);
+	mutex_unlock(&priv->lock);
+
+	return err;
+}
+
 /* The host tool owns the stream gate: `nxs <port> on` starts it, `off` parks it. */
 static int nxs_csi2_tegra_start_streaming(struct tegracam_device *tc_dev)
 {
+	struct nxs_csi2_tegra *priv = tegracam_get_privdata(tc_dev);
+
+	WRITE_ONCE(priv->starting, false);
+
 	return 0;
 }
 
@@ -656,6 +770,7 @@ static int nxs_csi2_tegra_stop_streaming(struct tegracam_device *tc_dev)
 {
 	struct nxs_csi2_tegra *priv = tegracam_get_privdata(tc_dev);
 
+	WRITE_ONCE(priv->starting, false);
 	nxs_csi2_core_session(&priv->core, false);
 
 	return 0;
@@ -739,6 +854,22 @@ static int nxs_csi2_tegra_probe(struct i2c_client *client, const struct i2c_devi
 		return -ENOMEM;
 
 	priv->client = client;
+	mutex_init(&priv->lock);
+	/*
+	 * The core calls both back with the doors' semaphore held: the lock
+	 * order is the semaphore, priv->lock, the handler's lock, then the I2C
+	 * adapter's.
+	 */
+	priv->core.rows_moved = nxs_csi2_tegra_rows_moved;
+	priv->core.read_door = nxs_csi2_tegra_read_door;
+	/*
+	 * The framework's gain control is the capture stack's, which the driver
+	 * never writes: the core holds the gain row's value in effect in a
+	 * read-only control of its own, Gain In Effect, which the refresh keeps
+	 * at the row's LIVE after a commit another committer made, and the
+	 * flush sets to the gain the driver's own commit took.
+	 */
+	priv->core.in_effect = BIT(NXS_CSI2_EFFECT_GAIN);
 	priv->passive = of_property_read_bool(dev->of_node, "aliensense,passive");
 	err = nxs_csi2_tegra_parse_modes(priv);
 	if (err)
@@ -749,7 +880,13 @@ static int nxs_csi2_tegra_probe(struct i2c_client *client, const struct i2c_devi
 	priv->regmap_config = nxs_map_regmap_config;
 	tc_dev->client = client;
 	tc_dev->dev = dev;
-	strscpy(tc_dev->name, "nxs-csi2", sizeof(tc_dev->name));
+	/*
+	 * tegracam names the debugfs directory after the name and the CSI
+	 * port, and two doors share a port behind an NXS Hub: the bus and the
+	 * address make each door's name its own.
+	 */
+	snprintf(tc_dev->name, sizeof(tc_dev->name), "nxs-csi2-%d-%04x",
+		 i2c_adapter_id(client->adapter), client->addr);
 	tc_dev->dev_regmap_config = &priv->regmap_config;
 	tc_dev->sensor_ops = &priv->ops;
 	tc_dev->v4l2sd_internal_ops = &nxs_csi2_tegra_subdev_internal_ops;
@@ -797,6 +934,14 @@ static int nxs_csi2_tegra_probe(struct i2c_client *client, const struct i2c_devi
 		tegracam_device_unregister(tc_dev);
 		return err;
 	}
+	/*
+	 * The door serves its controls: it joins the doors an asked window may
+	 * run at, read or not. The probe holds no lock of the handler, the bus
+	 * or priv->lock here. A passive node's bus is another host's: it runs
+	 * no window, its own or an asked one.
+	 */
+	if (!priv->passive)
+		nxs_csi2_core_join(&priv->core);
 
 	return 0;
 }
@@ -810,6 +955,8 @@ static void nxs_csi2_tegra_remove(struct i2c_client *client)
 	struct camera_common_data *s_data = to_camera_common_data(&client->dev);
 	struct nxs_csi2_tegra *priv = (struct nxs_csi2_tegra *)s_data->priv;
 
+	/* No asked window runs at the door once it has left, so none outlives the remove. */
+	nxs_csi2_core_leave(&priv->core);
 	tegracam_v4l2subdev_unregister(priv->tc_dev);
 	tegracam_device_unregister(priv->tc_dev);
 
@@ -830,6 +977,6 @@ static struct i2c_driver nxs_csi2_tegra_i2c_driver = {
 
 module_i2c_driver(nxs_csi2_tegra_i2c_driver);
 
-MODULE_DESCRIPTION("V4L2 driver for the NXS camera map on tegracam");
+MODULE_DESCRIPTION("V4L2 driver for a camera door of the NXS Device Interface on tegracam");
 MODULE_AUTHOR("Aliensense");
 MODULE_LICENSE("GPL v2");
