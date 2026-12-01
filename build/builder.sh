@@ -50,13 +50,15 @@ CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 JOBS="${JOBS:-$(nproc)}"
 MOD_STAGE="${WORK_DIR}/mod-stage"
 DEB_PACKAGE="nxs-jetson"
-# The package's version is the Jetson Linux release and the NXS version,
-# <l4t>+nxs<X.Y.Z>; the NXS version comes from the vendored map header,
-# generated from the NXS firmware's VERSION file, its one source.
+# The package's version is the Jetson Linux release, the NXS version and the
+# build's Debian revision, <l4t>+nxs<X.Y.Z>-<n>; the NXS version comes from the
+# vendored map header, generated from the NXS firmware's VERSION file, its one
+# source. dpkg orders two builds of one release by the revision.
 MAP_HEADER="${REPO_DIR}/source/nvidia-oot/drivers/media/i2c/nxs-csi2-map.h"
 NXS_VERSION="$(sed -n 's/^#define[[:space:]]\{1,\}NXS_VERSION[[:space:]]\{1,\}"\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\)"$/\1/p' "${MAP_HEADER}")"
 [[ -n "${NXS_VERSION}" ]] || { echo "error: ${MAP_HEADER} carries no NXS_VERSION" >&2; exit 1; }
-DEB_VERSION="${L4T_VERSION}+nxs${NXS_VERSION}"
+DEB_REVISION="1"
+DEB_VERSION="${L4T_VERSION}+nxs${NXS_VERSION}-${DEB_REVISION}"
 DEB_MAINTAINER="${DEB_MAINTAINER:-Aliensense <nxs@aliensense.com>}"
 
 log() { printf '\n== %s ==\n' "$*"; }
@@ -262,7 +264,7 @@ EOF
 # Linux release at install. The boot entry is the host tool's
 # (`nxs compose`), never the package's.
 deb() {
-    log "deb: ${DEB_PACKAGE}_${L4T_VERSION}_arm64.deb"
+    log "deb: ${DEB_PACKAGE}_${L4T_VERSION}_arm64.deb (${DEB_VERSION})"
     command -v dpkg-deb >/dev/null || { echo "FATAL: dpkg-deb is not in the container" >&2; exit 1; }
     local root="${WORK_DIR}/deb/${DEB_PACKAGE}_${L4T_VERSION}_arm64" m ko dtbo
     local mods="lib/modules/${EXPECTED_UNAME}/updates/drivers/media/i2c"

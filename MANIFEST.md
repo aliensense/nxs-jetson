@@ -14,10 +14,10 @@
 
 | Field | Value |
 |---|---|
-| Built | 2026-11-15, container `jetson-build-r3644` (ubuntu:22.04) |
+| Built | 2026-11-30, container `jetson-build-r3644` (ubuntu:22.04) |
 | vermagic (all four modules) | `5.15.148-tegra SMP preempt mod_unload modversions aarch64` |
-| `nxs-csi2-core.ko` sha256 | `a14cfd5ba3eed8025895bf7623d608b273af1575d07d97580f212ec024c07105` |
-| `nxs-csi2-tegra.ko` sha256 | `ae5ff8aff89654f4e5d69841a44e4b728f82cb5a32dc99ef798b9982ee764f39` |
+| `nxs-csi2-core.ko` sha256 | `0b85023733bfcc9e37fc8d85ea0ed599b82f0109db35306559912689a3276551` |
+| `nxs-csi2-tegra.ko` sha256 | `8ed98a0bc4879c52f0e6b0871e51df4a602a3d1899641c99e80497d2ade9c793` |
 | `aliensense_generic_des.ko` sha256 | `5d3692c9c9ba6b6af85eabffe529e4c5fe3875383332486684298f2b97aea569` |
 | `universal_aliensense.ko` sha256 | `11119a09b22b36edd0dfe9de1a072a0db9c7c74284caeea826569f68b3f53137` |
 | DTBOs | 7 built, 3 in the package. `fdtoverlay` applies the stack of DEPLOY.md's order onto the base DTB: the mux overlay, then each port's 2-lane sensor overlay and its GMSL overlay |

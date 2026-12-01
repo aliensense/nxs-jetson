@@ -87,6 +87,8 @@ Every transfer is one try, so a NAK is a silent address or a fault. One commit p
 
 The driver also runs each commit window a program asks for on `/dev/nxs-door`, under the same bus lock. A window runs at the node's address or at the NXS Pod's main door one address below it. A door not read yet is read at the request first. A window at the node's address that ends READY moves the rows: the driver reads them again, and the core's controls follow. A window at an epoch the driver did not read the door at reads no row. A passive node runs no window.
 
+An NXS Pod's main door takes a window on the header's `STAGED` cell and row capacity while its camera door serves no personality. The `nxs` tool's host package ships the node's udev rule, which gives `/dev/nxs-door` the camera buses' group, `i2c`, and mode 0660.
+
 The door is read at probe where the NXS Pod answers, else at the first capture
 session. A door whose `MAP_ID` is not 0xC4, whose `DOOR` is not 2, or whose
 `RELEASE` names another MAJOR or a MINOR past 3 refuses the probe. A door
