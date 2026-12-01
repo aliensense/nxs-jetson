@@ -1,13 +1,14 @@
 # Changelog
 
-All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, the fixed overlays and the package itself. The format follows Keep a Changelog; a version is the Jetson Linux release the package is built for and the package revision, `<l4t>-<revision>`.
+All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, the fixed overlays and the package itself. The format follows Keep a Changelog; a version is the Jetson Linux release the package is built for and the NXS version, `<l4t>+nxs<X.Y.Z>`. The package's version adds the build's Debian revision, `-<n>`. The release section of a tag is `[<l4t>+nxs<X.Y.Z>]`, dated when the tag is cut.
 
 ## [Unreleased]
 
-## [39.2.1+nxs1.3.0] - 2026-11-04
+## [39.2.1+nxs1.3.0] - 2026-11-18
 
 ### Added
-- `nxs-csi2-core` registers `/dev/nxs-door` at load. A program asks it for one commit window at an NXS Pod's camera door or main door with `NXS_DOOR_COMMIT` of `nxs-door.h`. The driver holds the I2C adapter's lock from the window's first read to its verdict, so no other transfer lands inside it. The request is 32 bytes and a row 8 on every architecture, with at most 64 rows and a floor of one byte of milliseconds. A door the driver has not read yet is read at the request first. The package adds no udev rule: the host package's rule file gives the node the camera buses' group.
+- `nxs-csi2-core` registers `/dev/nxs-door` at load. A program asks it for one commit window at an NXS Pod's camera door or main door with `NXS_DOOR_COMMIT` of `nxs-door.h`. The driver holds the I2C adapter's lock from the window's first read to its verdict, so no other transfer lands inside it. The request is 32 bytes and a row 8 on every architecture, with at most 64 rows and a floor of one byte of milliseconds. A door the driver has not read yet is read at the request first. The `nxs` tool's host package ships the node's udev rule, which gives it the camera buses' group, `i2c`, with mode 0660.
+- `/dev/nxs-door` runs a window at an NXS Pod's main door while its camera door serves no camera personality. The same holds where the camera door's read fails after the header. The window uses the header's `STAGED` cell and row capacity. A request at the camera door itself still answers the read's errno, `ENOENT` for no personality.
 - After a window another committer ran at its door ends READY, `nxs-csi2-tegra` reads the door's rows again. Each core control that moved reads the value in effect and raises its value event. A window at the NXS Pod's main door raises none. A window at an epoch the driver did not read the door at reads no row. The next session reads the door again. The framework's gain, exposure and frame rate stay the capture stack's, and the driver writes none of them.
 - `nxs-csi2-tegra` offers `Gain In Effect`, id `NXS_CSI2_CID_BASE` plus 6 (`0x00982906`), a read-only control of the core on the node's sub-device. It holds the gain the last read of the rows or the driver's last commit left, in mdB. A commit between a session's `set_mode` and its stream start reaches the control at the next read of the rows. Its range is the gain row's minimum and maximum with a step of 1, so a value off the row's step reads as it is. It is not volatile, and each change raises its value event. A gain another committer committed reads there, while the framework's gain control keeps the capture stack's value.
 
@@ -22,7 +23,7 @@ All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, th
 - A camera door that does not answer a commit's check is left alone for 500 ms before the next commit.
 - The documentation names `nxs compose` for the boot entry and the per-port overlays the host tool writes.
 - `nxs-csi2-core` commits only while a capture session is open on the link. A control set before that, tegracam's defaults at probe among them, waits in the held rows and lands at the session's start, so the host tool's bring-up of a port meets no commit of the driver's.
-- `nxs-csi2-core` reads a camera door of the NXS Device Interface. The header is one latched read of 256 bytes, its region table names the `CELLS` and `DESCRIPTION` regions, and the description reads through the paged window between two reads of `DESCRIPTOR_EPOCH`. The rows, their `ROW_VALUES` lists in any record order and the mode table come from the description, and row indices are u16. The core takes `MAP_ID` 0xC4, `DOOR` 2 and a release of MAJOR 1 with a MINOR at or below 3.
+- `nxs-csi2-core` reads a camera door of the NXS Device Interface. The header is one latched read of 256 bytes, its region table names the `CELLS` and `DESCRIPTION` regions, and the description reads through the paged window between two reads of `DESCRIPTOR_EPOCH`. The rows, their `ROW_VALUES` lists in any record order and the mode table come from the description, and row indices are u16. The core takes `MAP_ID` 0xC4, `DOOR` 2 and a release of MAJOR 1 at any MINOR.
 - `nxs-csi2-core` refuses an adapter that cannot read the 256 header bytes at once, with `EOPNOTSUPP`. A `DESC_PAGE` another host left on a later page is set to 0 before the read, and `DESC_PAGE` ends at 0 after an error as well.
 - `nxs-csi2-core` commits without a mask. It reads `STATE` and `DESCRIPTOR_EPOCH` in one header read, then the rows' `STEP` cells. It writes the `STAGED` cells of the rows that take a value, reads `RUN_MS`, writes `COMMIT` 1 and reads `STATE` once after `RUN_MS`. A staging write or a `RUN_MS` read the bus cut ends with `COMMIT` 2. A `RUN_MS` of 0 ends with `COMMIT` 2 and `EPROTO`, and a moved epoch ends the commit with `ESTALE`.
 - A row whose `STEP` cell reads 0 takes no value in the state in effect. Its control turns inactive, and a commit leaves the row out. The device's `STEP` replaces the drivers' own reading of the trigger for the rate and the exposure.
@@ -41,6 +42,11 @@ All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, th
 - `nxs_csi2_core_run_mode()` takes no park flag. A RUN leaves the gate as it finds it. `nxs-csi2-tegra` parks a streaming sensor, runs the mode and starts it again with a GATE 1.
 - `nxs-csi2-core` reads a mode's depth from its CSI-2 data type code, `DATA_TYPE`. A mode whose code is not a RAW code of the map header has no media bus code: the core logs it with the code in hex and leaves it out. `nxs-csi2-map.h` has no depth byte: byte 4 of a mode row is reserved and reads 0, and the header names the data type codes with the bits of a sample and of a pixel.
 - The driver's log lines and the documents name the NXS Pod and the NXS Hub by their full names.
+- `nxs-csi2-map.h` names the camera family's `AUTO_EXPOSURE` and `AUTO_WHITE_BALANCE` rows, ids 269 and 270. The core offers a door's row of either id as a custom control by its name.
+- `nxs-csi2-map.h` carries the NXS 1.3.0 notes on `RUN_MS` during a run, on `DESCRIPTOR_EPOCH` 0 during a load and on the MINOR a host reads. The core's own reads stay as this section states them.
+- `nxs-csi2-core` reads a camera door of release MAJOR 1 at any MINOR and PATCH, as the `nxs` tool does. It skips a record of a type it does not know by the record's own length. A door of another MAJOR answers `ENODEV`, and the refusal names both releases.
+- The package's version adds the build's Debian revision, `39.2.1+nxs1.3.0-1`, so dpkg orders it above the `39.2.1+nxs1.3.0` package built on 2026-11-16.
+- `nxs-csi2-map.h` names a main door's `OUTPUTS` region, type 6, and the camera family's `TRIGGER_OFFSET_NS` row, id 271. The core's own reads stay as this section states them.
 
 ### Fixed
 - `install.sh` keeps a per-port overlay the host tool wrote under the package's default name instead of replacing it with the package's own.
@@ -49,6 +55,7 @@ All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, th
 - A re-read keeps a 32-bit range control off a row whose `MAX` now passes 2147483647. The row takes a 64-bit control at the next bind, so no value above that limit is clamped away.
 - A read-only row that serves `ROW_UNREAD` has no reading yet. Its control reads inactive and keeps its value until the first reading, instead of reading -2147483648.
 - Two `nxs-csi2-tegra` doors on one CSI port each create their own debugfs directory, named by bus and address, so the second no longer logs `Directory 'nxs-csi2_c' with parent '/' already present!`.
+- A camera door whose map answers after the probe makes the core's controls at its first session, while its sub-device is open to sets. A set or a read that meets one of those controls before its row holds it sets nothing and keeps the value. The row controls turn active under the handler's lock.
 
 ## [39.2.1+nxs1.2.0] - 2026-10-19
 

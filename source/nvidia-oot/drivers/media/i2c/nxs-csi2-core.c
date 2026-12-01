@@ -75,8 +75,9 @@
 
 /*
  * The interface layout the core reads, MAJOR.MINOR: it takes a door of this
- * MAJOR and a MINOR at or below this one. The module version names it with
- * the release the core was built from.
+ * MAJOR at any MINOR and PATCH and ignores the cells, ids and record types it
+ * does not know. The module version names it with the release the core was
+ * built from.
  */
 #define NXS_CORE_LAYOUT_MAJOR	1
 #define NXS_CORE_LAYOUT_MINOR	3
@@ -688,12 +689,16 @@ static_assert(sizeof(struct nxs_door_commit) == 32, "a request is 32 bytes");
 static LIST_HEAD(nxs_core_doors);
 static DECLARE_RWSEM(nxs_core_doors_sem);
 
-/* The door's layout for the asked windows, at each read of the door: @read once it stands. */
-static void nxs_core_publish(struct nxs_csi2_core *core, bool read)
+/*
+ * The door's layout for the asked windows, at each read of the door:
+ * @header once the read took the header, @read once the door stands.
+ */
+static void nxs_core_publish(struct nxs_csi2_core *core, bool header, bool read)
 {
 	struct nxs_csi2_door_layout *layout = &core->door.layout;
 
 	spin_lock(&core->door.lock);
+	layout->header = header;
 	layout->read = read;
 	layout->module_kind = core->module_kind;
 	layout->staged = nxs_core_cell(core, NXS_CORE_STAGED, 0);
@@ -730,14 +735,16 @@ EXPORT_SYMBOL_GPL(nxs_csi2_core_leave);
 /*
  * The door published unread where the adapter drops its read after the
  * core's: no rows and no modes, and the next request that names the door
- * asks for the read again.
+ * asks for the read again. The header the read took stands.
  */
 void nxs_csi2_core_unread(struct nxs_csi2_core *core)
 {
 	core->read = false;
 	core->param_count = 0;
 	core->mode_count = 0;
-	nxs_core_publish(core, false);
+	spin_lock(&core->door.lock);
+	core->door.layout.read = false;
+	spin_unlock(&core->door.lock);
 }
 EXPORT_SYMBOL_GPL(nxs_csi2_core_unread);
 
@@ -777,14 +784,30 @@ static struct nxs_csi2_core *nxs_core_find_door(u16 bus, u16 addr,
 }
 
 /*
+ * The layout of @core's last read into @layout: true where that read took
+ * the header of an NXS Pod. The caller holds the list's semaphore.
+ */
+static bool nxs_core_pod_header(struct nxs_csi2_core *core, struct nxs_csi2_door_layout *layout)
+{
+	spin_lock(&core->door.lock);
+	*layout = core->door.layout;
+	spin_unlock(&core->door.lock);
+
+	return layout->header && layout->module_kind == NXS_MODULE_KIND_POD;
+}
+
+/*
  * The listed door a request names, into @door with its layout. A door that
  * reads unread is the adapter's to read first, so a door the driver is
- * bound at answers for its address whether it was read or not. Returns 0,
- * -ENODEV where no listed door serves @bus and @addr, or the errno of the
- * read, -EPROTONOSUPPORT where the read answers -ENODEV: a device the
- * driver does not serve is not a bus and an address no driver serves. The
- * caller holds the list's semaphore, the first lock of the order read_door
- * names.
+ * bound at answers for its address whether it was read or not. A read that
+ * fails after it took the header of an NXS Pod still serves the pod's main
+ * door, one below, with the header's STAGED cell and capacity: the main
+ * door serves the pod's own rows while its camera door does not read.
+ * Returns 0, -ENODEV where no listed door serves @bus and @addr, or the
+ * errno of the read, -EPROTONOSUPPORT where the read answers -ENODEV: a
+ * device the driver does not serve is not a bus and an address no driver
+ * serves. The caller holds the list's semaphore, the first lock of the
+ * order read_door names.
  */
 static int nxs_core_door(u16 bus, u16 addr, struct nxs_csi2_core **door,
 			 struct nxs_csi2_door_layout *layout)
@@ -798,11 +821,18 @@ static int nxs_core_door(u16 bus, u16 addr, struct nxs_csi2_core **door,
 	if (!unread || !unread->read_door)
 		return -ENODEV;
 	err = unread->read_door(unread);
-	if (err)
-		return err == -ENODEV ? -EPROTONOSUPPORT : err;
-	*door = nxs_core_find_door(bus, addr, layout, &unread);
+	if (!err) {
+		*door = nxs_core_find_door(bus, addr, layout, &unread);
 
-	return *door ? 0 : -ENODEV;
+		return *door ? 0 : -ENODEV;
+	}
+	if (addr + 1 == unread->client->addr && nxs_core_pod_header(unread, layout)) {
+		*door = unread;
+
+		return 0;
+	}
+
+	return err == -ENODEV ? -EPROTONOSUPPORT : err;
 }
 
 /*
@@ -952,7 +982,8 @@ static void nxs_core_rows_moved(struct nxs_csi2_core *core, const struct nxs_doo
  * One commit window another committer asks for at a door this core serves:
  * its own address, or an NXS Pod's main door one below. A door that reads
  * unread is read first, and one that still does not read answers the
- * errno of that read. The rows are the
+ * errno of that read, save an NXS Pod's main door, which the header that
+ * read took still serves. The rows are the
  * asker's, judged by the asker, so no STEP cell is read. The answer is the
  * request with RUN_MS, the time held, and STATE and ERROR at the end. A
  * window at the door's own address that ends READY, at the epoch the core
@@ -1916,12 +1947,17 @@ static u32 nxs_core_row_value(const struct nxs_csi2_row *row)
 static int nxs_core_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct nxs_csi2_row *row = ctrl->priv;
-	struct nxs_csi2_core *core = row->core;
+	struct nxs_csi2_core *core = row ? row->core : NULL;
 	struct nxs_csi2_rows rows = { };
 	int err;
 
-	/* The handler's lock is the adapter's, held by the framework. A control whose row left the door sets nothing. */
-	if (!core || core->syncing)
+	/*
+	 * The handler's lock is the adapter's, held by the framework. A control
+	 * whose row left the door sets nothing, nor does one a set meets
+	 * between its creation and its row: no priv yet, or a row whose ctrl
+	 * is not it yet.
+	 */
+	if (!core || core->syncing || row->ctrl != ctrl)
 		return 0;
 	nxs_csi2_core_stage(core, row->index, nxs_core_row_value(row));
 	nxs_csi2_rows_add(&rows, row->index);
@@ -1934,7 +1970,8 @@ static int nxs_core_s_ctrl(struct v4l2_ctrl *ctrl)
 /*
  * A read-only row, and the trigger the host tool may convert, read LIVE. A
  * read-only row that serves ROW_UNREAD has no reading yet: its control
- * keeps its value and reads inactive until the first reading.
+ * keeps its value and reads inactive until the first reading. A control
+ * on no row, or on none yet, keeps its value.
  */
 static int nxs_core_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 {
@@ -1942,7 +1979,7 @@ static int nxs_core_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 	s64 val;
 	int err;
 
-	if (!row->core)
+	if (!row || !row->core || row->ctrl != ctrl)
 		return 0;
 	err = nxs_csi2_core_read_live(row->core, row->index);
 	if (err)
@@ -2153,7 +2190,9 @@ static void nxs_core_new_effects(struct nxs_csi2_core *core, struct v4l2_ctrl_ha
  * temperature and a control named by each custom row, then a control in
  * effect for each row the adapter names. A row no driver offers is
  * logged. The adapter creates its own controls for the rows it maps to
- * its framework's.
+ * its framework's. The caller holds no lock of the handler: the
+ * framework takes it to add each control, and the activation takes it
+ * once, so a sub-device registered before its map answered takes them too.
  */
 int nxs_csi2_core_init_controls(struct nxs_csi2_core *core, struct v4l2_ctrl_handler *hdl,
 				u32 cid_base)
@@ -2188,7 +2227,9 @@ int nxs_csi2_core_init_controls(struct nxs_csi2_core *core, struct v4l2_ctrl_han
 			return err;
 	}
 	nxs_core_new_effects(core, hdl);
+	mutex_lock(hdl->lock);
 	nxs_core_activate_rows(core);
+	mutex_unlock(hdl->lock);
 
 	return hdl->error;
 }
@@ -2380,8 +2421,8 @@ static void nxs_core_release(void *data)
 /*
  * The header's identity, release and door, its counts and its region
  * table, into the core. -ENODEV for a door this core does not read: no
- * MAP_ID of the interface, a release of another MAJOR or a later MINOR, a
- * device's main door, or counts and regions past the layout.
+ * MAP_ID of the interface, a release of another MAJOR, a device's main door,
+ * or counts and regions past the layout.
  */
 static int nxs_core_take_header(struct nxs_csi2_core *core, const u8 *hdr)
 {
@@ -2399,10 +2440,10 @@ static int nxs_core_take_header(struct nxs_csi2_core *core, const u8 *hdr)
 	}
 	for (i = 0; i < ARRAY_SIZE(core->release); i++)
 		core->release[i] = hdr[NXS_MAP_REG_RELEASE + i];
-	if (core->release[0] != NXS_CORE_LAYOUT_MAJOR || core->release[1] > NXS_CORE_LAYOUT_MINOR) {
-		dev_err(dev, "camera door at 0x%02x: release %u.%u.%u, this driver reads layout %u.%u and the minors below it\n",
-			addr, core->release[0], core->release[1], core->release[2],
-			NXS_CORE_LAYOUT_MAJOR, NXS_CORE_LAYOUT_MINOR);
+	if (core->release[0] != NXS_CORE_LAYOUT_MAJOR) {
+		dev_err(dev, "camera door at 0x%02x: release %u.%u.%u of another MAJOR, this driver of release %s reads MAJOR %u at any MINOR\n",
+			addr, core->release[0], core->release[1], core->release[2], NXS_VERSION,
+			NXS_CORE_LAYOUT_MAJOR);
 		return -ENODEV;
 	}
 	if (hdr[NXS_MAP_REG_DOOR] != NXS_DOOR_DRIVER) {
@@ -2666,7 +2707,7 @@ static int nxs_core_init(struct nxs_csi2_core *core, struct i2c_client *client, 
 			return err;
 		core->managed = true;
 	}
-	nxs_core_publish(core, false);
+	nxs_core_publish(core, false, false);
 	/* The host reads the header in one latched transaction (§3). */
 	if (nxs_core_read_max(client->adapter) < NXS_MAP_LATCH_SIZE) {
 		dev_err(dev, "camera door at 0x%02x: the adapter reads at most %zu bytes at once, the header takes %u in one read\n",
@@ -2680,6 +2721,7 @@ static int nxs_core_init(struct nxs_csi2_core *core, struct i2c_client *client, 
 		err = nxs_core_take_header(core, hdr);
 		if (err)
 			return err;
+		nxs_core_publish(core, true, false);
 		if (!core->desc_size || !hdr[NXS_MAP_REG_PERSONALITY_COUNT]) {
 			dev_dbg(dev, "camera door at 0x%02x serves no personality yet\n", client->addr);
 			return -ENOENT;
@@ -2733,7 +2775,7 @@ static int nxs_core_init(struct nxs_csi2_core *core, struct i2c_client *client, 
 		return err;
 	nxs_core_repoint(core, locked);
 	core->read = true;
-	nxs_core_publish(core, true);
+	nxs_core_publish(core, true, true);
 
 	return 0;
 }

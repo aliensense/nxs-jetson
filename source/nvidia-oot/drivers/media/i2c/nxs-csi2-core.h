@@ -191,6 +191,8 @@ struct nxs_csi2_detached {
 struct nxs_csi2_door_layout {
 	/* The door was read: the fields below stand. */
 	bool read;
+	/* The last read took the header, whatever failed after it: the fields below stand. */
+	bool header;
 	u8 module_kind;
 	/* The address of the STAGED cell of row 0, the same on both doors of a device. */
 	u16 staged;
