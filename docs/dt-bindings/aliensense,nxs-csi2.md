@@ -91,7 +91,7 @@ An NXS Pod's main door takes a window on the header's `STAGED` cell and row capa
 
 The door is read at probe where the NXS Pod answers, else at the first capture
 session. A door whose `MAP_ID` is not 0xC4, whose `DOOR` is not 2, or whose
-`RELEASE` names another MAJOR or a MINOR past 3 refuses the probe. A door
+`RELEASE` names another MAJOR refuses the probe, whatever its MINOR. A door
 whose `DESCRIPTOR_EPOCH` moved since it was read is read again at the next
 session. A map still INERT, with no personality run yet,
 leaves the controls inert until the next session; a control set meanwhile
