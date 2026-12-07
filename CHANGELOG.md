@@ -1,8 +1,16 @@
 # Changelog
 
-All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, the fixed overlays and the package itself. The format follows Keep a Changelog; a version is the Jetson Linux release the package is built for and the NXS version, `<l4t>+nxs<X.Y.Z>`. The package's version adds the build's Debian revision, `-<n>`. The release section of a tag is `[<l4t>+nxs<X.Y.Z>]`, dated when the tag is cut.
+All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, the fixed overlays and the package itself. The format follows Keep a Changelog. A version is the Jetson Linux release the package is built for and the NXS version, `<l4t>+nxs<X.Y.Z>`. The package's version adds the build's Debian revision, `-<n>`. The release section of a tag `<l4t>+nxs<X.Y.Z>` is `[<l4t>+nxs<X.Y.Z>]`, dated when the tag is cut. A candidate's tag, `<l4t>+nxs<X.Y.Z>rc<n>`, publishes the same section.
 
 ## [Unreleased]
+
+## [36.4.4+nxs1.4.0]
+
+### Changed
+- The package carries the camera map header of NXS 1.4.0. The drivers read a camera door, commit and offer their controls as the package of NXS 1.3.0 does.
+- The version `nxs-csi2-core` declares names the interface layout it reads and the release it was built from, `layout 1.4, release 1.4.0`.
+- The package's version is `36.4.4+nxs1.4.0-1`, and dpkg orders it above `36.4.4+nxs1.3.0-1`.
+- The package is on the release page `36.4.4+nxs1.4.0` of `aliensense/nxs-jetson`. The release page `36.4.4` keeps the package of NXS 1.3.0.
 
 ## [36.4.4+nxs1.3.0] - 2026-11-18
 

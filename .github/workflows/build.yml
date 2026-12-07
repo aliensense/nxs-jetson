@@ -1,12 +1,15 @@
-# The release build of the public tree: a tag named after the Jetson Linux
-# release this branch builds for (39.2.1) builds the package natively on an
-# arm64 runner in the branch's container and publishes it with the source
-# tarball and the checksums.
+# The release build of the public tree: a tag <l4t>+nxs<X.Y.Z>, or
+# <l4t>+nxs<X.Y.Z>rc<n> for a candidate, names the Jetson Linux release this
+# branch builds for and the NXS version of its map header. It builds the
+# package natively on an arm64 runner in the branch's container and publishes
+# it with the source tarball and the checksums on a new release page named
+# after the tag, a pre-release for a candidate. A tag that already has a
+# release page fails the job and leaves that page as it is.
 name: Build
 
 on:
   push:
-    tags: ['[0-9]+.[0-9]+.[0-9]+']
+    tags: ['[0-9]+.[0-9]+.[0-9]+\+nxs*']
   workflow_dispatch:
 
 jobs:
@@ -24,15 +27,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Gate — the tag is this branch's Jetson Linux release
+      - name: Gate — the tag is this branch's Jetson Linux release and NXS version
         run: |
           set -euo pipefail
           l4t="$(sed -n 's/^L4T_VERSION="\(.*\)"/\1/p' build/builder.sh)"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "$TAG" != "$l4t" ]; then
-            echo "::error::tag $TAG is not the L4T version this tree builds for ($l4t)"
+          nxs="$(sed -n 's/^#define[[:space:]]\{1,\}NXS_VERSION[[:space:]]\{1,\}"\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\)"$/\1/p' source/nvidia-oot/drivers/media/i2c/nxs-csi2-map.h)"
+          if [ -z "$l4t" ] || [ -z "$nxs" ]; then
+            echo "::error::build/builder.sh or the map header names no version (L4T '$l4t', NXS '$nxs')"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [[ ! "$TAG" =~ ^"${l4t}+nxs${nxs}"(rc[1-9][0-9]*)?$ ]]; then
+            echo "::error::tag $TAG is not ${l4t}+nxs${nxs} or ${l4t}+nxs${nxs}rc<n>, the L4T release and the NXS version this tree builds"
             exit 1
           fi
           echo "L4T=$l4t" >> "$GITHUB_ENV"
+          echo "NXS=$nxs" >> "$GITHUB_ENV"
 
       - name: Build the package in the branch's container
         run: |
@@ -60,20 +69,24 @@ jobs:
           # source tarball lands there too, which the archive excludes, so tar
           # never reads its own growing file.
           sudo chown -R "$(id -u):$(id -g)" output
-          tar -czf "output/nxs-jetson-${TAG}-src.tar.gz" --exclude=.git --exclude=output .
-          ( cd output && sha256sum "nxs-jetson_${TAG}_arm64.deb" "nxs-jetson-${TAG}-src.tar.gz" > SHA256SUMS.txt )
-          nxs="$(sed -n 's/^#define[[:space:]]\{1,\}NXS_VERSION[[:space:]]\{1,\}"\([0-9.]\{1,\}\)"$/\1/p' source/nvidia-oot/drivers/media/i2c/nxs-csi2-map.h)"
+          tar -czf "output/nxs-jetson-${L4T}-src.tar.gz" --exclude=.git --exclude=output .
+          ( cd output && sha256sum "nxs-jetson_${L4T}_arm64.deb" "nxs-jetson-${L4T}-src.tar.gz" > SHA256SUMS.txt )
           # The package's section of the changelog is the release body.
-          awk -v v="${TAG}+nxs${nxs}" '
+          awk -v v="${L4T}+nxs${NXS}" '
             /^## \[/ { on = index($0, "## [" v "]") == 1; next }
             on { print }' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
-            echo "::error::CHANGELOG.md has no [${TAG}+nxs${nxs}] section"; exit 1
+            echo "::error::CHANGELOG.md has no [${L4T}+nxs${NXS}] section"; exit 1
           fi
-          printf '\nInstall: `sudo apt install ./nxs-jetson_%s_arm64.deb`\n' "$TAG" >> notes.md
-          gh release create "$TAG" --title "nxs-jetson ${TAG}" \
-            --notes-file notes.md \
-            "output/nxs-jetson_${TAG}_arm64.deb" "output/nxs-jetson-${TAG}-src.tar.gz" output/SHA256SUMS.txt \
-            || { gh release upload "$TAG" --clobber \
-                   "output/nxs-jetson_${TAG}_arm64.deb" "output/nxs-jetson-${TAG}-src.tar.gz" output/SHA256SUMS.txt \
-                 && gh release edit "$TAG" --title "nxs-jetson ${TAG}" --notes-file notes.md; }
+          printf '\nInstall: `sudo apt install ./nxs-jetson_%s_arm64.deb`\n' "$L4T" >> notes.md
+          # A candidate's page is a pre-release, so the release page marked
+          # latest stays the last final package.
+          prerelease=()
+          if [[ "$TAG" =~ rc[1-9][0-9]*$ ]]; then
+            prerelease=(--prerelease)
+          fi
+          # gh refuses a tag that already has a release page, and nothing
+          # replaces that page's files.
+          gh release create "$TAG" --verify-tag --title "nxs-jetson ${TAG}" \
+            --notes-file notes.md ${prerelease[@]+"${prerelease[@]}"} \
+            "output/nxs-jetson_${L4T}_arm64.deb" "output/nxs-jetson-${L4T}-src.tar.gz" output/SHA256SUMS.txt
