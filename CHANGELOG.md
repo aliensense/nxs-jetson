@@ -8,8 +8,9 @@ All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, th
 
 ### Changed
 - The package carries the camera map header of NXS 1.4.0. The drivers read a camera door, commit and offer their controls as the package of NXS 1.3.0 does.
+- The camera map header names the trailer record types NXS 1.4.0 added: `BODY` 18, `DRAWING` 19 and `BUILT_IN` 31. The drivers read none of them.
 - The version `nxs-csi2-core` declares names the interface layout it reads and the release it was built from, `layout 1.4, release 1.4.0`.
-- The package's version is `39.2.1+nxs1.4.0-1`, and dpkg orders it above `39.2.1+nxs1.3.0-1`.
+- The package's Debian revision is 2, so its version is `39.2.1+nxs1.4.0-2`. dpkg orders it above `39.2.1+nxs1.4.0-1` of the candidate `39.2.1+nxs1.4.0rc1` and above `39.2.1+nxs1.3.0-1`.
 - The package is on the release page `39.2.1+nxs1.4.0` of `aliensense/nxs-jetson`. The release page `39.2.1` keeps the package of NXS 1.3.0.
 
 ## [39.2.1+nxs1.3.0] - 2026-11-18
