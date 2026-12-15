@@ -57,7 +57,7 @@ DEB_PACKAGE="nxs-jetson"
 MAP_HEADER="${REPO_DIR}/source/nvidia-oot/drivers/media/i2c/nxs-csi2-map.h"
 NXS_VERSION="$(sed -n 's/^#define[[:space:]]\{1,\}NXS_VERSION[[:space:]]\{1,\}"\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\)"$/\1/p' "${MAP_HEADER}")"
 [[ -n "${NXS_VERSION}" ]] || { echo "error: ${MAP_HEADER} carries no NXS_VERSION" >&2; exit 1; }
-DEB_REVISION="1"
+DEB_REVISION="2"
 DEB_VERSION="${L4T_VERSION}+nxs${NXS_VERSION}-${DEB_REVISION}"
 DEB_MAINTAINER="${DEB_MAINTAINER:-Aliensense <nxs@aliensense.com>}"
 
