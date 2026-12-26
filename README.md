@@ -1,6 +1,6 @@
 # nxs-jetson
 
-Kernel modules and device tree overlays for the NXS Hub's camera ports on NVIDIA Jetson. One branch per Jetson Linux release: `l4t-r36.4.4` (JetPack 6.2.1, kernel 5.15) and `l4t-r39.2.1` (JetPack 7.2.1, kernel 6.8). GPL-2.0.
+Kernel modules and device tree overlays for the NXS Hub's camera ports on NVIDIA Jetson. The branch `l4t-r39.2.1` serves JetPack 7.2.1 (kernel 6.8). NXS 1.3.0 is the last version for JetPack 6.2.1: its package stays on the release page `36.4.4`, built from the branch `l4t-r36.4.4`. GPL-2.0.
 
 ## Install
 

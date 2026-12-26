@@ -1362,14 +1362,83 @@ const struct nxs_csi2_mode *nxs_csi2_core_check_tree_mode(const struct nxs_csi2_
 }
 EXPORT_SYMBOL_GPL(nxs_csi2_core_check_tree_mode);
 
-/* The tree's mode count against the map's: the pool's count differs by design, so it is logged. */
-void nxs_csi2_core_check_tree_count(const struct nxs_csi2_core *core, unsigned int tree_modes)
+static_assert(NXS_MODE_TABLE_MAX <= 32, "a u32 holds one bit per map mode");
+
+/*
+ * The camera map's modes no device-tree mode reaches, in one line. @reached
+ * holds bit i for each map mode i a tree mode maps to, as
+ * nxs_csi2_core_check_tree_mode returns it. No session can select a mode left
+ * out, so it is named by value, size and depth. Nothing is logged when the
+ * tree reaches every mode.
+ */
+void nxs_csi2_core_check_tree_reach(const struct nxs_csi2_core *core, u32 reached)
 {
-	if (tree_modes != core->mode_count)
-		dev_info(&core->client->dev, "the device tree names %u modes, the camera map serves %u\n",
-			 tree_modes, core->mode_count);
+	/* One name with its separator, "255 (65535x65535 at 255 bits), ", is 31 bytes. */
+	char names[NXS_MODE_TABLE_MAX * 32];
+	unsigned int i, unreached = 0;
+	size_t len = 0;
+
+	for (i = 0; i < core->mode_count; i++) {
+		const struct nxs_csi2_mode *mode = &core->modes[i];
+
+		if (reached & BIT(i))
+			continue;
+		len += snprintf(names + len, sizeof(names) - len, "%s%u (%ux%u at %u bits)",
+				unreached ? ", " : "", mode->value, mode->width, mode->height,
+				mode->bit_depth);
+		unreached++;
+	}
+	if (unreached)
+		dev_info(&core->client->dev, "no device-tree mode reaches camera map mode%s %s\n",
+			 unreached > 1 ? "s" : "", names);
 }
-EXPORT_SYMBOL_GPL(nxs_csi2_core_check_tree_count);
+EXPORT_SYMBOL_GPL(nxs_csi2_core_check_tree_reach);
+
+/*
+ * Whether a device-tree mode is one of this door's camera. @cameras is the
+ * mode node's list of the cameras it belongs to, a semicolon after each. Two
+ * cameras of one port may serve one size at one depth, so the names tell
+ * them apart. A node that names none and a door that names none take every
+ * mode.
+ */
+bool nxs_csi2_core_owns_tree_mode(const struct nxs_csi2_core *core, const char *cameras)
+{
+	size_t len = strlen(core->camera);
+
+	if (!len || !cameras || !cameras[0])
+		return true;
+	while (cameras[0]) {
+		size_t name = strcspn(cameras, ";");
+
+		if (name == len && !strncmp(cameras, core->camera, len))
+			return true;
+		cameras += name + (cameras[name] == ';');
+	}
+
+	return false;
+}
+EXPORT_SYMBOL_GPL(nxs_csi2_core_owns_tree_mode);
+
+/*
+ * A session on device-tree mode @i of another camera, @cameras. The capture
+ * stack paces the session by that mode's rates and line length, which are
+ * not this camera's. @own is the camera's own mode of the same size and
+ * depth, -1 for none.
+ */
+void nxs_csi2_core_warn_foreign_mode(const struct nxs_csi2_core *core, unsigned int i,
+				     const char *cameras, int own)
+{
+	struct device *dev = &core->client->dev;
+	int name = strcspn(cameras, ";");
+
+	if (own >= 0)
+		dev_warn(dev, "mode%u is %.*s's, and this door serves %s: its rates and its line length are not this camera's, ask for mode%d\n",
+			 i, name, cameras, core->camera, own);
+	else
+		dev_warn(dev, "mode%u is %.*s's, and this door serves %s: its rates and its line length are not this camera's, and the device tree has no mode of this size for it\n",
+			 i, name, cameras, core->camera);
+}
+EXPORT_SYMBOL_GPL(nxs_csi2_core_warn_foreign_mode);
 
 /* ---- the ranges and the values in effect ----------------------------- */
 
@@ -2601,8 +2670,8 @@ static int nxs_core_take_list(struct nxs_csi2_core *core, const u8 *rec, size_t 
 /*
  * One trailer from *@pos: a count byte, then records of a type byte, a u16
  * LE length and the bytes. Its PARAMS rows count into @rows. The camera
- * trailer, @camera not NULL, gives the core its PARAMS rows and the mode
- * table of its CAMERA_MAP record. With @lists the pass takes the
+ * trailer, @camera not NULL, gives the core its PARAMS rows, its name and
+ * the mode table of its CAMERA_MAP record. With @lists the pass takes the
  * ROW_VALUES records alone, since a list may come before the PARAMS
  * record of its row.
  */
@@ -2635,6 +2704,9 @@ static int nxs_core_parse_trailer(struct nxs_csi2_core *core, const u8 **pos, co
 			*rows += len / NXS_ROW_SIZE;
 			if (camera)
 				err = nxs_core_take_rows(core, p, len);
+		} else if (camera && type == NXS_TRAILER_RECORD_IDENTITY && len >= NXS_IDENTITY_SIZE) {
+			memcpy(core->camera, p + NXS_IDENTITY_FIELD_COMPATIBLE,
+			       NXS_IDENTITY_FIELD_COMPATIBLE_LEN);
 		} else if (camera && type == NXS_TRAILER_RECORD_CAMERA_MAP) {
 			err = nxs_core_parse_modes(core, p, len);
 			*camera = true;

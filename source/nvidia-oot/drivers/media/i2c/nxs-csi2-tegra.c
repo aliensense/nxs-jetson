@@ -256,15 +256,54 @@ static const struct nxs_csi2_mode *nxs_map_mode(struct nxs_csi2_tegra *priv,
 }
 
 /*
+ * The cameras device-tree mode @i belongs to, as its node lists them, NULL
+ * for a node that names none. The string is the tree's own, which outlives
+ * the device.
+ */
+static const char *nxs_mode_cameras(struct nxs_csi2_tegra *priv, unsigned int i)
+{
+	const char *cameras = NULL;
+	struct device_node *node;
+	char name[16];
+
+	snprintf(name, sizeof(name), "mode%u", i);
+	node = of_get_child_by_name(priv->client->dev.of_node, name);
+	if (!node)
+		return NULL;
+	of_property_read_string(node, "aliensense_sensors_pool", &cameras);
+	of_node_put(node);
+
+	return cameras;
+}
+
+/* This camera's own tree mode that lands on map mode @mode, -1 for none. */
+static int nxs_own_tree_mode(struct nxs_csi2_tegra *priv, const struct nxs_csi2_mode *mode)
+{
+	const struct sensor_properties *props = &priv->s_data->sensor_props;
+	unsigned int i;
+
+	for (i = 0; i < props->num_modes; i++)
+		if (nxs_map_mode(priv, &props->sensor_modes[i]) == mode &&
+		    nxs_csi2_core_owns_tree_mode(&priv->core, nxs_mode_cameras(priv, i)))
+			return i;
+
+	return -1;
+}
+
+/*
  * The tree's modes against the map's (nxs_csi2_core_check_tree_mode): the
  * tree carries the port's pool and the map the one camera behind this door,
- * so the pool's other modes and its count are logged, and a rate warns only
- * past the tolerance. The session's own mode is checked where the session
- * opens.
+ * so a mode that names another camera is left out, a mode the map does not
+ * serve is logged, and a rate warns only past the tolerance. The map's modes
+ * no tree mode of this camera lands on are named, since no session can
+ * select them (nxs_csi2_core_check_tree_reach). The session's own mode is
+ * checked where the session opens.
  */
 static int nxs_csi2_tegra_check_modes(struct nxs_csi2_tegra *priv)
 {
 	const struct sensor_properties *props = &priv->s_data->sensor_props;
+	const struct nxs_csi2_mode *mode;
+	u32 reached = 0;
 	unsigned int i;
 
 	for (i = 0; i < props->num_modes; i++) {
@@ -272,12 +311,16 @@ static int nxs_csi2_tegra_check_modes(struct nxs_csi2_tegra *priv)
 		u64 factor = m->control_properties.framerate_factor ?: 1;
 		u64 fps_milli = div64_u64((u64)m->control_properties.max_framerate * 1000, factor);
 
-		nxs_csi2_core_check_tree_mode(&priv->core, i, m->image_properties.width,
-					      m->image_properties.height,
-					      nxs_bit_depth(m->image_properties.pixel_format),
-					      fps_milli);
+		if (!nxs_csi2_core_owns_tree_mode(&priv->core, nxs_mode_cameras(priv, i)))
+			continue;
+		mode = nxs_csi2_core_check_tree_mode(&priv->core, i, m->image_properties.width,
+						     m->image_properties.height,
+						     nxs_bit_depth(m->image_properties.pixel_format),
+						     fps_milli);
+		if (mode)
+			reached |= BIT(mode - priv->core.modes);
 	}
-	nxs_csi2_core_check_tree_count(&priv->core, props->num_modes);
+	nxs_csi2_core_check_tree_reach(&priv->core, reached);
 
 	return 0;
 }
@@ -636,6 +679,7 @@ static int nxs_csi2_tegra_start_session(struct nxs_csi2_tegra *priv)
 	const struct sensor_mode_properties *props;
 	const struct nxs_csi2_mode *mode;
 	struct nxs_csi2_status status;
+	const char *cameras;
 	bool streamed;
 	int frame;
 	int err;
@@ -658,6 +702,10 @@ static int nxs_csi2_tegra_start_session(struct nxs_csi2_tegra *priv)
 		dev_err_ratelimited(dev, "the session's mode is not in the camera map\n");
 		return -EINVAL;
 	}
+	cameras = nxs_mode_cameras(priv, priv->s_data->mode_prop_idx);
+	if (!nxs_csi2_core_owns_tree_mode(core, cameras))
+		nxs_csi2_core_warn_foreign_mode(core, priv->s_data->mode_prop_idx, cameras,
+						nxs_own_tree_mode(priv, mode));
 	if (nxs_csi2_core_row(core, NXS_PARAM_ID_MODE) >= 0 && mode->value != status.current_mode) {
 		dev_info(dev, "mode %u asked, the camera map runs %u: switching in standby\n",
 			 mode->value, status.current_mode);

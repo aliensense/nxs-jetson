@@ -40,14 +40,26 @@ width and no control table: the device holds the sensor's laws.
 | `aliensense,passive` | boolean | The stream reaches this host while another host owns the NXS Hub's control bus. The driver never transfers on I²C, builds its formats from the mode nodes, creates no row control, and a session changes nothing on the device |
 
 The host tool generates the node (`nxs compose`) from the personality the
-device carries. The mode nodes are the personality's mode table, and the
-map serves the same table: at the first session the map answers, the
-driver checks every mode node against the map's rows by width, height and
-bit depth, and refuses the session with a log line naming the mode when
-the tree names one the map does not serve. The generator writes a passive
-node for a port whose NXS Hub another host owns, with `aliensense,passive`,
-the same mode nodes and the same port wiring as an active node, and no
-other difference.
+device carries. The mode nodes are the port's pool, the modes of every
+camera the port may boot. The map serves the one camera behind the
+door. Each mode node lists the cameras it belongs to in
+`aliensense_sensors_pool`, a semicolon after each name, and the door serves
+its camera's name in its `IDENTITY` record. At the first session the map
+answers, the driver leaves out the mode nodes of other cameras and checks
+the rest against the map's rows by width, height and bit depth. A node or a
+door that names no camera is checked as before. One info line names the
+map's modes that no mode node of this camera reaches, by value, size and
+depth, and no session can select them:
+`no device-tree mode reaches camera map modes 0 (1032x776 at 10 bits), 2 (2064x1552 at 12 bits)`.
+
+Two cameras of one pool may serve one size at one depth. A session on the
+other camera's mode node runs, and the driver warns, since the capture stack
+paces the session by that node's rates and line length:
+`mode0 is framos,imx335's, and this door serves framos,imx900: its rates and its line length are not this camera's, ask for mode1`.
+
+The generator writes a passive node for a port whose NXS Hub another host
+owns, with `aliensense,passive`, the same mode nodes and the same port
+wiring as an active node, and no other difference.
 
 ## V4L2 controls
 
