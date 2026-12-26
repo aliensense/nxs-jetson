@@ -355,6 +355,12 @@ static int nxs_csi2_tegra_first_answer(struct nxs_csi2_tegra *priv)
 	return 0;
 }
 
+/* The core reads no session's map there: a door it does not serve, or one of an earlier MAJOR. */
+static bool nxs_csi2_tegra_refused(int err)
+{
+	return err == -ENODEV || err == -EPROTONOSUPPORT;
+}
+
 /*
  * The map at a session's start. A map silent at probe is read now, and one
  * read before is read again where it changed since, another personality
@@ -373,7 +379,7 @@ static int nxs_csi2_tegra_reach(struct nxs_csi2_tegra *priv, struct nxs_csi2_sta
 
 	if (!core->read) {
 		err = nxs_csi2_core_init(core, priv->client);
-		if (err == -ENODEV)
+		if (nxs_csi2_tegra_refused(err))
 			return err;
 		if (err) {
 			dev_dbg(dev, "camera map not reachable (%d): the controls stay inert\n",
@@ -394,7 +400,7 @@ static int nxs_csi2_tegra_reach(struct nxs_csi2_tegra *priv, struct nxs_csi2_sta
 	if (!changed)
 		return 0;
 	err = nxs_csi2_core_reread(core);
-	if (err == -ENODEV)
+	if (nxs_csi2_tegra_refused(err))
 		return err;
 	if (err) {
 		dev_dbg(dev, "camera map not reachable (%d) after it changed: the controls stay inert\n",
@@ -951,8 +957,9 @@ static int nxs_csi2_tegra_probe(struct i2c_client *client, const struct i2c_devi
 
 	/*
 	 * The pod answers only once the hub's link is up, which the host tool
-	 * does after boot: a map silent at probe is read at the first session,
-	 * and one that answers is checked now. A passive node is never read.
+	 * does after boot: a map silent at probe, or one of an earlier MAJOR,
+	 * which that bring-up updates, is read at the first session, and one
+	 * that answers is checked now. A passive node is never read.
 	 */
 	if (priv->passive) {
 		dev_info(dev, "passive: %u modes from the device tree, no transfer\n",
@@ -963,7 +970,8 @@ static int nxs_csi2_tegra_probe(struct i2c_client *client, const struct i2c_devi
 			tegracam_device_unregister(tc_dev);
 			return err;
 		}
-		if (err)
+		/* The core's own line names a door of an earlier MAJOR. */
+		if (err && err != -EPROTONOSUPPORT)
 			dev_info(dev, "camera map not reachable at probe, read at the first session\n");
 	}
 

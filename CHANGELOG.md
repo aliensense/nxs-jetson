@@ -10,10 +10,13 @@ All notable changes to the NXS kernel package for NVIDIA Jetson: the modules, th
 - The package carries the camera map header of NXS 1.4.0. The drivers read a camera door, commit and offer their controls as the package of NXS 1.3.0 does.
 - The camera map header names the trailer record types NXS 1.4.0 added: `BODY` 18, `DRAWING` 19 and `BUILT_IN` 31. The drivers read none of them.
 - The version `nxs-csi2-core` declares names the interface layout it reads and the release it was built from, `layout 1.4, release 1.4.0`.
-- The package's Debian revision is 3, so its version is `39.2.1+nxs1.4.0-3`. dpkg orders it above `39.2.1+nxs1.4.0-1` and `-2` of the candidates `39.2.1+nxs1.4.0rc1` and `rc2`, and above `39.2.1+nxs1.3.0-1`. A board that ran a candidate takes it with the next `nxs install`.
+- The package's Debian revision is 4, so its version is `39.2.1+nxs1.4.0-4`. dpkg orders it above `39.2.1+nxs1.4.0-1` to `-3` of the candidates `39.2.1+nxs1.4.0rc1` to `rc3`, and above `39.2.1+nxs1.3.0-1`. A board that ran a candidate takes it with the next `nxs install`.
 - The package is on the release page `39.2.1+nxs1.4.0` of `aliensense/nxs-jetson`. The release page `39.2.1` keeps the package of NXS 1.3.0.
 - `nxs-csi2-tegra` names the camera map's modes that no device-tree mode reaches, by value, size and depth, in one info line. No session can select such a mode. The line replaces the count of the tree's modes against the map's.
 - `nxs-csi2-tegra` warns when a session runs a device-tree mode of another camera of the port's pool. The line names both cameras and the mode to ask for. Such a session ran by the other camera's frame rates and line length with no word of it. The driver tells the modes apart by the camera each one names, no longer by size and depth alone.
+
+### Fixed
+- A camera behind an NXS Pod of release 1.2 comes up after the host's update without a second restart. The camera door of release 1.2 names no `RELEASE`, so it reads 0.0.0. `nxs-csi2-tegra` keeps the camera with a warning that names both releases. `nxs` then updates the NXS Pod at the port's start, and the door is read again. Without the fix the driver refused such a camera at the restart that ends the update, because the NXS Hub kept its power and the link stayed up. Both cameras of the port then stayed dark until another restart. The package of NXS 1.3.0 refuses it the same way. A session started before the NXS Pod is updated ends at once with `EPROTONOSUPPORT`. A door of a later MAJOR is refused as before.
 
 ## [39.2.1+nxs1.3.0] - 2026-11-18
 
